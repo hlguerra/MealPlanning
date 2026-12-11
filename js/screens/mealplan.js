@@ -83,6 +83,7 @@ window.APP.MealPlanScreen = function({ mealPlan, setMealPlan, recipes, setRecipe
     const tierOf = r => weekly ? voting.voteTier(weekly.votes?.[r.id], voters) : "neutral";
     const pool = recipes.filter(r =>
       !r.hidden &&
+      !r.notInRotation && // special-occasion recipes: add them by hand, never auto-picked
       !excluded.has(r.name.toLowerCase()) &&
       (r.mealTypes?.length ? r.mealTypes.some(t => mealTypes.includes(t)) : relevantCourses.has(r.course)) &&
       (!proteins.length || (r.proteins || []).some(p => proteins.includes(p))) &&

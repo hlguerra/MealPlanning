@@ -177,6 +177,44 @@ window.APP.SettingsScreen = function({ settings, saveSettings, myAppliances, set
 
   const hasHousehold = !!form.householdId;
 
+  // ── AI allowance (metered on the server) + Admin ──────────────────────────
+  const [aiMine,  setAiMine]  = useState(null);   // { month, spent, limit, isAdmin }
+  const [aiAll,   setAiAll]   = useState(null);   // admin: { defaultMonthly, households: [...] }
+  const [aiEdit,  setAiEdit]  = useState(null);   // admin: { defaultMonthly: "3", overrides: { id: "5" } } as typed
+  const [aiMsg,   setAiMsg]   = useState("");
+  const [aiBusy,  setAiBusy]  = useState(false);
+  React.useEffect(() => {
+    if (!settings.householdId) return;
+    window.APP.utils.aiLimits("mine").then(setAiMine).catch(() => {});
+  }, [settings.householdId]);
+  const loadAdmin = async () => {
+    setAiBusy(true); setAiMsg("");
+    try {
+      const all = await window.APP.utils.aiLimits("all");
+      setAiAll(all);
+      setAiEdit({ defaultMonthly: String(all.defaultMonthly), overrides: Object.fromEntries(all.households.filter(x => x.override != null).map(x => [x.id, String(x.override)])) });
+    } catch (e) { setAiMsg(e.message); }
+    setAiBusy(false);
+  };
+  const saveLimits = async () => {
+    const num = v => v === "" || v == null ? null : Number(v);
+    const defaultMonthly = num(aiEdit.defaultMonthly);
+    if (defaultMonthly == null || isNaN(defaultMonthly)) { setAiMsg("Enter a default limit."); return; }
+    const overrides = {};
+    for (const [id, v] of Object.entries(aiEdit.overrides)) {
+      const n = num(v);
+      if (n != null && isNaN(n)) { setAiMsg(`"${v}" isn't a number.`); return; }
+      overrides[id] = n;
+    }
+    setAiBusy(true); setAiMsg("");
+    try {
+      await window.APP.utils.aiLimits("set", { defaultMonthly, overrides });
+      await loadAdmin();
+      window.APP.utils.aiLimits("mine").then(setAiMine).catch(() => {});
+      setAiMsg("✓ Limits saved");
+    } catch (e) { setAiMsg(e.message); setAiBusy(false); }
+  };
+
   // ── HSA/FSA flagging (saves right away, like a switch) ────────────────────
   const setFlagHsa = on => { const updated = { ...form, flagHsa: on }; setForm(updated); saveForm(updated); };
   const recentHsa  = [...(hsaItems || [])].sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.createdAt - a.createdAt).slice(0, 8);
@@ -501,6 +539,40 @@ window.APP.SettingsScreen = function({ settings, saveSettings, myAppliances, set
       ),
       costTotal > 8 && h("div", { className: "cost-warning" }, "⚠️ Approaching your expected limit. Check your Anthropic dashboard."),
       h("div", { className: "muted text-xs", style: { marginTop: 10 } }, "Estimates based on typical token usage per feature. Actual charges may vary slightly."),
+      aiMine && h("div", { style: { marginTop: 12, paddingTop: 12, borderTop: "1px solid #F0E6D3" } },
+        h("div", { className: "flex-center gap-8", style: { justifyContent: "space-between" } },
+          h("div", { className: "text-sm font-bold" }, "This month's AI allowance"),
+          h("div", { className: "text-sm font-bold", style: { color: aiMine.spent >= aiMine.limit ? "#C0392B" : "#2A7D4F" } }, `${fmt$(aiMine.spent)} of ${fmt$(aiMine.limit)}`)),
+        h("div", { style: { height: 6, background: "#F0E6D3", borderRadius: 3, marginTop: 6, overflow: "hidden" } },
+          h("div", { style: { height: "100%", width: `${Math.min(100, aiMine.limit ? 100 * aiMine.spent / aiMine.limit : 100)}%`, background: aiMine.spent >= aiMine.limit ? "#C0392B" : "#2A7D4F" } })),
+        h("div", { className: "muted text-xs", style: { marginTop: 4 } }, aiMine.spent >= aiMine.limit
+          ? "Used up — AI features pause until the 1st."
+          : "Measured from actual usage for your whole household. Resets on the 1st."),
+      ),
+    ),
+
+    // ── Admin (only the admin household sees this) ────────────────────────────
+    aiMine?.isAdmin && h(Card, { style: { marginBottom: 16, border: "2px solid #6FA8C4" } },
+      h("div", { className: "font-bold font-serif mb-12", style: { fontSize: 15 } }, "🛠 Admin · AI Limits"),
+      !aiAll && h(Btn, { label: aiBusy ? "Loading…" : "Show households & limits", variant: "ghost", onClick: loadAdmin, disabled: aiBusy, className: "btn-full" }),
+      aiAll && aiEdit && h("div", null,
+        h(Input, { label: "Default monthly limit per household ($)", type: "number", value: aiEdit.defaultMonthly, onChange: v => setAiEdit(e => ({ ...e, defaultMonthly: v })) }),
+        h("div", { className: "muted text-xs font-bold", style: { marginBottom: 4 } }, `${aiAll.households.length} households · ${aiAll.month}`),
+        aiAll.households.map(x => h("div", { key: x.id, className: "flex gap-8", style: { alignItems: "center", padding: "6px 0", borderBottom: "1px solid #F0E6D3" } },
+          h("div", { style: { flex: 1, minWidth: 0 } },
+            h("div", { className: "text-sm font-bold", style: { wordBreak: "break-word" } }, `${x.name || "(no name)"}${x.id === settings.householdId ? " (you)" : ""}`),
+            h("div", { className: "muted text-xs" }, `${x.id} · ${fmt$(x.thisMonth)} this month · ${fmt$(x.lastMonth)} last month`)),
+          h("input", {
+            className: "form-input-sm", type: "number", step: "0.5", min: "0", style: { width: 72, flexShrink: 0 },
+            placeholder: String(aiEdit.defaultMonthly || ""), "aria-label": `Monthly limit for ${x.name || x.id}`,
+            value: aiEdit.overrides[x.id] ?? "",
+            onChange: e => setAiEdit(ed => ({ ...ed, overrides: { ...ed.overrides, [x.id]: e.target.value } })),
+          }),
+        )),
+        h("div", { className: "muted text-xs", style: { margin: "6px 0 10px" } }, "Leave a household blank to use the default. 0 turns AI off for that household."),
+        h(Btn, { label: aiBusy ? "Saving…" : "Save Limits", onClick: saveLimits, disabled: aiBusy, className: "btn-full" }),
+      ),
+      aiMsg && h("div", { className: aiMsg.startsWith("✓") ? "accent text-sm" : "warn text-sm", style: { marginTop: 8 } }, aiMsg),
     ),
 
     // ── Change PIN ────────────────────────────────────────────────────────────

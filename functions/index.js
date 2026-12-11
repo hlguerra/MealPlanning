@@ -1,8 +1,8 @@
 const { onRequest } = require("firebase-functions/v2/https");
-const { defineSecret } = require("firebase-functions/params");
+const { defineSecret, defineString } = require("firebase-functions/params");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
-const { getFirestore } = require("firebase-admin/firestore");
+const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const https = require("https");
 const dns = require("dns").promises;
 const net = require("net");
@@ -10,6 +10,8 @@ const net = require("net");
 initializeApp();
 
 const anthropicKey = defineSecret("ANTHROPIC_API_KEY");
+// The household whose devices see Settings → Admin and can change AI limits (functions/.env)
+const adminHousehold = defineString("ADMIN_HOUSEHOLD", { description: "Household ID allowed to change AI limits" });
 
 // The client can't pick these — anything it sends for model/tools/system is ignored.
 const MODEL          = "claude-sonnet-4-6";
@@ -22,6 +24,7 @@ const ALLOWED_ORIGINS = [
 
 // Only signed-in members of a household may use the proxy.
 // Client sends:  Authorization: Bearer <Firebase ID token>,  X-Household-Id: <id>
+// → the household ID, or false
 async function verifyMember(req) {
   const m = (req.get("Authorization") || "").match(/^Bearer (.+)$/);
   const householdId = (req.get("X-Household-Id") || "").trim();
@@ -29,18 +32,55 @@ async function verifyMember(req) {
   try {
     const { uid } = await getAuth().verifyIdToken(m[1]);
     const member = await getFirestore().doc(`households/${householdId}/members/${uid}`).get();
-    return member.exists;
+    return member.exists ? householdId : false;
   } catch {
     return false;
   }
 }
+
+// ── AI spending limits ────────────────────────────────────────────────────────
+// Each household gets a monthly allowance (USD). Spend is metered from the token
+// counts the API reports. Stored outside households/ so the Firestore rules give
+// clients no access — only these functions read or write it:
+//   config/aiLimits                  { defaultMonthly, overrides: { [householdId]: dollars } }
+//   aiUsage/{householdId}_{YYYY-MM}  { householdId, month, spent, requests, updatedAt }
+const DEFAULT_MONTHLY_LIMIT = 3;
+// claude-sonnet-4-6, $ per token (input, output, cache write, cache read)
+const PRICE = { input: 3 / 1e6, output: 15 / 1e6, cacheWrite: 3.75 / 1e6, cacheRead: 0.3 / 1e6 };
+const monthKey = (d = new Date()) => d.toISOString().slice(0, 7); // UTC month
+const usageRef = (hid, month = monthKey()) => getFirestore().doc(`aiUsage/${hid}_${month}`);
+const limitsRef = () => getFirestore().doc("config/aiLimits");
+
+async function getLimits() {
+  const snap = await limitsRef().get();
+  const d = snap.exists ? snap.data() : {};
+  return { defaultMonthly: typeof d.defaultMonthly === "number" ? d.defaultMonthly : DEFAULT_MONTHLY_LIMIT, overrides: d.overrides || {} };
+}
+const limitFor = (limits, hid) => typeof limits.overrides[hid] === "number" ? limits.overrides[hid] : limits.defaultMonthly;
+
+function costOf(usage = {}) {
+  return (usage.input_tokens || 0) * PRICE.input + (usage.output_tokens || 0) * PRICE.output
+    + (usage.cache_creation_input_tokens || 0) * PRICE.cacheWrite + (usage.cache_read_input_tokens || 0) * PRICE.cacheRead;
+}
+
+const monthName = () => new Date().toLocaleString("en-US", { month: "long", timeZone: "UTC" });
 
 exports.anthropicProxy = onRequest(
   { secrets: [anthropicKey], cors: ALLOWED_ORIGINS },
   async (req, res) => {
     if (req.method !== "POST") { res.status(405).send("Method not allowed"); return; }
 
-    if (!(await verifyMember(req))) { res.status(401).json({ error: "Not authorized" }); return; }
+    const householdId = await verifyMember(req);
+    if (!householdId) { res.status(401).json({ error: "Not authorized" }); return; }
+
+    // Monthly allowance (a request already in flight can go slightly over)
+    const [limits, usageSnap] = await Promise.all([getLimits(), usageRef(householdId).get()]);
+    const limit = limitFor(limits, householdId);
+    const spent = usageSnap.exists ? usageSnap.data().spent || 0 : 0;
+    if (spent >= limit) {
+      res.status(429).json({ error: `Your household has used its $${limit.toFixed(2)} AI allowance for ${monthName()}. It resets on the 1st.`, code: "ai_limit" });
+      return;
+    }
 
     const apiKey = anthropicKey.value();
     if (!apiKey) { res.status(500).json({ error: "API key not configured" }); return; }
@@ -68,8 +108,16 @@ exports.anthropicProxy = onRequest(
       const proxyReq = https.request(options, proxyRes => {
         let data = "";
         proxyRes.on("data", chunk => { data += chunk; });
-        proxyRes.on("end", () => {
+        proxyRes.on("end", async () => {
           if (proxyRes.statusCode >= 400) console.error("Anthropic error", proxyRes.statusCode, data.slice(0, 500));
+          else {
+            try {
+              const cost = costOf(JSON.parse(data).usage);
+              await usageRef(householdId).set({
+                householdId, month: monthKey(), spent: FieldValue.increment(cost), requests: FieldValue.increment(1), updatedAt: Date.now(),
+              }, { merge: true });
+            } catch (e) { console.error("usage metering failed", e); }
+          }
           res.status(proxyRes.statusCode).set("Content-Type", "application/json").send(data);
         });
       });
@@ -177,6 +225,72 @@ exports.fetchRecipePage = onRequest(
     } catch (err) {
       console.error("fetchRecipePage", url?.href, err);
       res.status(502).json({ error: "Couldn't download that page." });
+    }
+  }
+);
+
+// ── AI usage & limits ─────────────────────────────────────────────────────────
+// POST { action }:
+//   "mine" — any household: { month, spent, limit, isAdmin }
+//   "all"  — admin household: every household with this and last month's spend
+//   "set"  — admin household: { defaultMonthly, overrides: { [householdId]: dollars | null } }
+exports.aiLimits = onRequest(
+  { cors: ALLOWED_ORIGINS },
+  async (req, res) => {
+    if (req.method !== "POST") { res.status(405).send("Method not allowed"); return; }
+    const householdId = await verifyMember(req);
+    if (!householdId) { res.status(401).json({ error: "Not authorized" }); return; }
+    const isAdmin = !!adminHousehold.value() && householdId === adminHousehold.value();
+    const action = req.body?.action;
+
+    try {
+      const limits = await getLimits();
+      if (action === "mine") {
+        const snap = await usageRef(householdId).get();
+        res.json({ month: monthKey(), spent: snap.exists ? snap.data().spent || 0 : 0, limit: limitFor(limits, householdId), isAdmin });
+        return;
+      }
+      if (!isAdmin) { res.status(403).json({ error: "Admin only" }); return; }
+
+      if (action === "all") {
+        const now = new Date();
+        const thisMonth = monthKey(now);
+        const lastMonth = monthKey(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)));
+        const db = getFirestore();
+        const [households, usage] = await Promise.all([
+          db.collection("households").get(),
+          db.collection("aiUsage").where("month", "in", [thisMonth, lastMonth]).get(),
+        ]);
+        const spend = {};
+        usage.forEach(d => { const u = d.data(); (spend[u.householdId] ||= {})[u.month === thisMonth ? "thisMonth" : "lastMonth"] = u.spent || 0; });
+        const list = households.docs.map(d => ({
+          id: d.id, name: d.data().name || "",
+          thisMonth: spend[d.id]?.thisMonth || 0, lastMonth: spend[d.id]?.lastMonth || 0,
+          limit: limitFor(limits, d.id), override: typeof limits.overrides[d.id] === "number" ? limits.overrides[d.id] : null,
+        })).sort((a, b) => b.thisMonth - a.thisMonth || a.name.localeCompare(b.name));
+        res.json({ month: thisMonth, defaultMonthly: limits.defaultMonthly, households: list });
+        return;
+      }
+
+      if (action === "set") {
+        const okAmount = v => typeof v === "number" && isFinite(v) && v >= 0 && v <= 1000;
+        const { defaultMonthly, overrides = {} } = req.body;
+        if (!okAmount(defaultMonthly)) { res.status(400).json({ error: "Default limit must be between $0 and $1,000." }); return; }
+        const clean = {};
+        for (const [hid, v] of Object.entries(overrides)) {
+          if (!/^[A-Za-z0-9]{1,64}$/.test(hid) || v === null) continue; // null = use the default
+          if (!okAmount(v)) { res.status(400).json({ error: `Limit for ${hid} must be between $0 and $1,000.` }); return; }
+          clean[hid] = v;
+        }
+        await limitsRef().set({ defaultMonthly, overrides: clean, updatedAt: Date.now(), updatedBy: householdId });
+        res.json({ ok: true });
+        return;
+      }
+
+      res.status(400).json({ error: "Unknown action" });
+    } catch (err) {
+      console.error("aiLimits", err);
+      res.status(500).json({ error: "Internal error" });
     }
   }
 );

@@ -919,10 +919,27 @@ Recipes: ${JSON.stringify(summary)}`,
 
     if (!res.ok) {
       const err = await res.text();
+      // Monthly AI allowance used up: show the server's plain-English message
+      if (res.status === 429) { try { const j = JSON.parse(err); if (j.code === "ai_limit") throw new Error(j.error); } catch (e) { if (e instanceof SyntaxError) {} else throw e; } }
       throw new Error(`API error ${res.status}: ${err}`);
     }
 
     return res.json();
+  },
+
+  // Monthly AI allowance (server-side). action: "mine" | "all" | "set" (the last two: admin household only)
+  async aiLimits(action, extra = {}) {
+    const householdId = window.APP.currentHouseholdId;
+    if (!householdId) throw new Error("Needs a household.");
+    const token = await window.APP.firebase.getIdToken();
+    const res = await fetch(window.APP.AI_LIMITS_URL, {
+      method:  "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}`, "X-Household-Id": householdId },
+      body:    JSON.stringify({ action, ...extra }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+    return data;
   },
 
   // Extract all text blocks from a Claude API response content array.
@@ -1004,6 +1021,7 @@ Recipes: ${JSON.stringify(summary)}`,
       ["Source",         r => r.sourceUrl || r.sourceLabel],
       ["Last Made",      r => date(r.lastMadeAt)],
       ["Hidden",         r => r.hidden ? "yes" : ""],
+      ["Not in Rotation", r => r.notInRotation ? "yes" : ""],
     ];
     const rows = [cols.map(c => c[0]), ...recipes.map(r => cols.map(c => c[1](r)))];
     // BOM so Excel reads emoji / accents as UTF-8

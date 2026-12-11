@@ -36,7 +36,8 @@ const seededShuffle = (arr, seedStr) => {
 };
 
 // Only main courses go up for a vote — no sides, desserts, etc.
-const isMainCourse = r => !r.hidden && r.course === "Main";
+// notInRotation: special-occasion recipes (e.g. filet mignon) — still in the library, never auto-picked
+const isMainCourse = r => !r.hidden && !r.notInRotation && r.course === "Main";
 
 // Take from `ordered` until `need` are picked, no more than `cap` of the same main
 // protein (counting what's already in `picked`). If the cap leaves gaps, top up ignoring it.

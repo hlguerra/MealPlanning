@@ -42,7 +42,7 @@ window.APP.RecipesScreen = function({ recipes, setRecipes, onAddToMealPlan, onAd
     .map(e => e.madeAt || 0));
   const plannedIds = new Set((mealPlan || []).filter(m => !m.checked).flatMap(m => m.recipeIds || []));
   const notMadeInAWhile = recipes
-    .filter(r => !r.hidden && (r.course === "Main" || r.course === "Breakfast") && !plannedIds.has(r.id))
+    .filter(r => !r.hidden && !r.notInRotation && (r.course === "Main" || r.course === "Breakfast") && !plannedIds.has(r.id))
     .map(r => ({ recipe: r, lastMade: lastMadeOf(r) }))
     .filter(x => x.lastMade && Date.now() - x.lastMade >= 30 * 24 * 60 * 60 * 1000)
     .sort((a, b) => a.lastMade - b.lastMade)
@@ -110,6 +110,13 @@ window.APP.RecipesScreen = function({ recipes, setRecipes, onAddToMealPlan, onAd
     setView("list");
     showBanner("Recipe deleted.", "success");
   });
+
+  // Out of rotation: stays in your recipes, but generated plans and This Week's Picks skip it
+  const toggleRotation = id => {
+    const recipe = recipes.find(r => r.id === id);
+    setRecipes(rs => rs.map(r => r.id === id ? { ...r, notInRotation: !r.notInRotation || undefined } : r));
+    showBanner(recipe?.notInRotation ? "Back in the meal plan rotation." : "Kept out of generated meal plans and weekly picks.", "success");
+  };
 
   const toggleHideRecipe = id => {
     setRecipes(rs => rs.map(r => r.id === id ? { ...r, hidden: !r.hidden } : r));
@@ -220,7 +227,7 @@ ${source}`,
   const mealTypePicker = addingMealType && h(MealTypePickerModal, { recipe: addingMealType, onPick: confirmAddToMealPlan, onClose: () => setAddingMealType(null) });
 
   if (view === "detail" && active) return h(React.Fragment, null,
-    h(RecipeDetail, { recipe: active, onBack: closeDetail, onEdit: () => setView("edit"), onDelete: () => deleteRecipe(active.id), onHide: () => toggleHideRecipe(active.id), onAddToMealPlan: requestAddToMealPlan, onAddToGrocery, showBanner, priceHistory }),
+    h(RecipeDetail, { recipe: active, onBack: closeDetail, onEdit: () => setView("edit"), onDelete: () => deleteRecipe(active.id), onHide: () => toggleHideRecipe(active.id), onToggleRotation: () => toggleRotation(active.id), onAddToMealPlan: requestAddToMealPlan, onAddToGrocery, showBanner, priceHistory }),
     mealTypePicker,
   );
   if (view === "edit"   && active) return h(RecipeForm,   { recipe: active, onSave: saveRecipe, onCancel: closeDetail, knownIngredientNames, ingredients, addNewIngredient, allTags });
@@ -359,6 +366,7 @@ function RecipeCard({ recipe: r, onClick, onAddToMealPlan, onAddToGrocery, showB
         h("div", { className: "recipe-name" }, r.name),
         h("div", { className: "recipe-meta" }, `${r.course} · ${r.servings} srv · ${fmt$(r.estimatedCost)}`),
         h("div", { className: "recipe-tags" },
+          r.notInRotation && h(Tag, { label: "🎉 Special occasion", color: "#FDF1DC", textColor: "#8A5A00" }),
           (r.proteins || []).slice(0, 2).map(p => h(Tag, { key: p, label: p, color: "#E8F4EC", textColor: "#2A7D4F" })),
           (r.tags    || []).slice(0, 2).map(t => h(Tag, { key: t, label: t })),
         ),
@@ -409,7 +417,7 @@ function RecipeCard({ recipe: r, onClick, onAddToMealPlan, onAddToGrocery, showB
 }
 
 // ── RecipeDetail ──────────────────────────────────────────────────────────────
-function RecipeDetail({ recipe, onBack, onEdit, onDelete, onHide, onAddToMealPlan, onAddToGrocery, showBanner, priceHistory }) {
+function RecipeDetail({ recipe, onBack, onEdit, onDelete, onHide, onToggleRotation, onAddToMealPlan, onAddToGrocery, showBanner, priceHistory }) {
   const [servings, setServings] = useState(recipe.servings || 2);
   const ratio = servings / (recipe.servings || 1);
   // estimatedCost is kept up to date from receipts (see app.js); 📊 marks costs that use them
@@ -502,6 +510,10 @@ function RecipeDetail({ recipe, onBack, onEdit, onDelete, onHide, onAddToMealPla
       }),
       h(Btn, { label: "Add to Grocery", icon: "🛒", variant: "accent", style: { flex: 1 }, onClick: () => onAddToGrocery(recipe, servings) }),
     ),
+    h(Btn, { label: recipe.notInRotation ? "↺ Put Back in Meal Plan Rotation" : "🎉 Keep Out of Meal Plan Rotation", variant: "ghost", onClick: onToggleRotation, className: "btn-full", style: { marginBottom: 4 } }),
+    h("div", { className: "text-xs muted", style: { marginBottom: 10, textAlign: "center" } }, recipe.notInRotation
+      ? "Special occasion: generated plans and This Week's Picks skip it. You can still add it yourself."
+      : "For special-occasion meals: stays here, but generated plans and weekly picks skip it."),
     h(Btn, { label: recipe.hidden ? "Unhide Recipe" : "Hide Recipe", variant: "ghost", onClick: onHide, className: "btn-full", style: { marginBottom: 8 } }),
     h(Btn, { label: "Delete Recipe", variant: "danger", onClick: onDelete, className: "btn-full" }),
   );

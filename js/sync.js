@@ -43,6 +43,7 @@ const SYNCED = {
   priceHistory: [["pricehistory", "log"],     "entries"],
   weeklyVotes:  [["votes",        "weekly"],  "data"],
   receiptMatches: [["receiptmatches", "list"], "items"],
+  hsaItems:     [["hsaitems",     "log"],     "entries"], // HSA/FSA-eligible receipt lines (read by the Budget app)
 };
 const KEYS = Object.keys(SYNCED);
 

@@ -203,6 +203,7 @@ window.APP.COST_PER_CALL = {
   priceList:   0.03,   // ~10K input tokens (no web search)
   recipeGen:   0.02,   // ~6K input tokens (generate recipe from meal name)
   receiptScan: 0.05,   // ~image tokens + prompt; varies with receipt length/photo size
+  receiptScanHsa: 0.055, // same scan with HSA flagging on: a few more output tokens for non-food lines
   recipePhotoScan: 0.06, // up to 4 page images + prompt + full recipe JSON out; estimate, recalibrate after real use
   tagAudit:    0.03,   // ~10K input tokens at current recipe count — scales with library size, revisit if recipes grow well past 100
 };
@@ -220,6 +221,7 @@ window.APP.DEFAULT_SETTINGS = {
   googleSheetsUrl:    "",
   householdId:        "",
   voters:             ["Haley", "Partner"], // who votes on This Week's Picks
+  flagHsa:            false, // receipt scans also list HSA/FSA-eligible items (off = scan prompt unchanged)
   // Other names for the same ingredient, so they match and combine (aka is comma-separated)
   ingredientAliases:  [
     { name: "pepper", aka: "black pepper" },

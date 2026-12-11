@@ -6,7 +6,7 @@ const { fmt$, generateHouseholdId } = window.APP.utils;
 const { MEAL_TYPES, MEAL_ICONS, PROTEINS, APPLIANCES } = window.APP;
 
 // ── SettingsScreen ────────────────────────────────────────────────────────────
-window.APP.SettingsScreen = function({ settings, saveSettings, myAppliances, setMyAppliances, costTotal, requestPin, showBanner, recipes, setRecipes, addCost, receiptMatches, setReceiptMatches, ingredients }) {
+window.APP.SettingsScreen = function({ settings, saveSettings, myAppliances, setMyAppliances, costTotal, requestPin, showBanner, recipes, setRecipes, addCost, receiptMatches, setReceiptMatches, ingredients, hsaItems, setHsaItems }) {
   const [form,       setForm]       = useState({ ingredientAliases: window.APP.DEFAULT_SETTINGS.ingredientAliases, ...settings });
   const [saved,      setSaved]      = useState(false);
   const [newPin1,    setNewPin1]    = useState("");
@@ -177,6 +177,10 @@ window.APP.SettingsScreen = function({ settings, saveSettings, myAppliances, set
 
   const hasHousehold = !!form.householdId;
 
+  // ── HSA/FSA flagging (saves right away, like a switch) ────────────────────
+  const setFlagHsa = on => { const updated = { ...form, flagHsa: on }; setForm(updated); saveForm(updated); };
+  const recentHsa  = [...(hsaItems || [])].sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.createdAt - a.createdAt).slice(0, 8);
+
   // ── Render ────────────────────────────────────────────────────────────────
   return h("div", null,
     h(SectionHeader, { title: "Settings" }),
@@ -252,6 +256,34 @@ window.APP.SettingsScreen = function({ settings, saveSettings, myAppliances, set
             }),
             joinMsg && h("div", { className: joinMsg.startsWith("✓") ? "accent text-sm" : "warn text-sm", style: { marginTop: 8 } }, joinMsg),
           ),
+    ),
+
+    // ── HSA / FSA items from receipts ─────────────────────────────────────────
+    h(Card, { style: { marginBottom: 16 } },
+      h("div", { className: "font-bold font-serif mb-12", style: { fontSize: 15 } }, "🩺 HSA / FSA Items"),
+      h("label", { className: "flex-center gap-8 text-sm", style: { cursor: "pointer", marginBottom: 6 } },
+        h("input", {
+          type: "checkbox", checked: !!form.flagHsa, onChange: e => setFlagHsa(e.target.checked),
+          style: { width: 18, height: 18, accentColor: "#2A7D4F", cursor: "pointer" },
+        }),
+        "Flag HSA/FSA-eligible items when scanning receipts",
+      ),
+      h("div", { className: "muted text-xs", style: { marginBottom: recentHsa.length ? 10 : 0 } },
+        "Lists things like OTC medicine and first aid separately when you review a receipt. Uses the same scan, so it adds well under a cent per receipt. Not tax advice — check your plan."),
+      recentHsa.length > 0 && h("div", null,
+        h("div", { className: "muted text-xs font-bold", style: { marginBottom: 4 } }, `Saved items (${(hsaItems || []).length}) — most recent:`),
+        recentHsa.map(it => h("div", { key: it.id, className: "flex-center gap-8 text-sm", style: { padding: "4px 0", borderBottom: "1px solid #F0E6D3" } },
+          h("div", { style: { flex: 1, minWidth: 0 } },
+            h("div", { style: { wordBreak: "break-word" } }, it.name),
+            h("div", { className: "muted text-xs" }, [it.date, it.store].filter(Boolean).join(" · "))),
+          h("div", { style: { flexShrink: 0 } }, fmt$(it.price)),
+          h("button", {
+            "aria-label": `Delete ${it.name}`,
+            onClick: () => setHsaItems(list => (list || []).filter(x => x.id !== it.id)),
+            style: { background: "none", border: "none", cursor: "pointer", color: "#C0392B", fontSize: 16, flexShrink: 0 },
+          }, "×"),
+        )),
+      ),
     ),
 
     // ── Meal planning defaults ─────────────────────────────────────────────────

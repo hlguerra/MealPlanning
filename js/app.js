@@ -34,6 +34,7 @@ function App() {
   const [ingredients,  setIngredients]  = usePersist("hmp_ingredients",  []); // standard ingredient list
   const [priceHistory, setPriceHistory] = usePersist("hmp_pricehistory", []); // receipt-derived price history, rolling 365 days
   const [receiptMatches, setReceiptMatches] = usePersist("hmp_receiptMatches", []); // receipt item name → standard ingredient, learned when you link items
+  const [hsaItems,     setHsaItems]     = usePersist("hmp_hsaItems",     []); // HSA/FSA-eligible receipt lines, when settings.flagHsa is on
   const [weeklyVotes,  setWeeklyVotes]  = usePersist("hmp_weeklyVotes",  null); // This Week's Picks — batch + everyone's votes
   const [voterName,    setVoterName]    = usePersist("hmp_voterName",    null); // who's voting on THIS device (not synced)
   const [autoGenerate, setAutoGenerate] = useState(false); // "Generate from Picks" on the vote screen → run the generator on arrival
@@ -79,6 +80,7 @@ function App() {
       priceHistory: setPriceHistory,
       weeklyVotes:  setWeeklyVotes,
       receiptMatches: setReceiptMatches,
+      hsaItems:     setHsaItems,
     });
 
     if (!sync) return;
@@ -104,8 +106,9 @@ function App() {
       priceHistory,
       weeklyVotes,
       receiptMatches,
+      hsaItems,
     });
-  }, [groceryList, recipes, costLog, spending, cookHistory, mealPlan, pantry, staples, myAppliances, settings, ingredients, priceHistory, weeklyVotes, receiptMatches, settings.householdId]);
+  }, [groceryList, recipes, costLog, spending, cookHistory, mealPlan, pantry, staples, myAppliances, settings, ingredients, priceHistory, weeklyVotes, receiptMatches, hsaItems, settings.householdId]);
 
   // ── This Week's Picks ────────────────────────────────────────────────────────
   // First open in a new week picks a fresh batch of 20. The pick is seeded by
@@ -557,6 +560,7 @@ function App() {
       onSetSection: setItemSection,
       receiptMatches,
       setReceiptMatches,
+      setHsaItems,
     }),
 
     pantry: h(PantryScreen, {
@@ -592,6 +596,8 @@ function App() {
       receiptMatches,
       setReceiptMatches,
       ingredients,
+      hsaItems,
+      setHsaItems,
     }),
   };
 

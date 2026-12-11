@@ -7,7 +7,7 @@ const { categorize } = window.APP;
 const { SECTIONS, FLYER_LINKS } = window.APP;
 
 // ── GroceryScreen ─────────────────────────────────────────────────────────────
-window.APP.GroceryScreen = function({ groceryList, setGroceryList, staples, setStaples, settings, spending, onRecordPurchase, addCost, showBanner, priceListResults, setPriceListResults, knownIngredientNames, onCompleteList, ingredients, addNewIngredient, priceHistory, onSavePriceHistory, onSetSection, receiptMatches, setReceiptMatches }) {
+window.APP.GroceryScreen = function({ groceryList, setGroceryList, staples, setStaples, settings, spending, onRecordPurchase, addCost, showBanner, priceListResults, setPriceListResults, knownIngredientNames, onCompleteList, ingredients, addNewIngredient, priceHistory, onSavePriceHistory, onSetSection, receiptMatches, setReceiptMatches, setHsaItems }) {
   const [selectedIng, setSelectedIng] = useState(null); // { id, name }
   const [qty,         setQty]         = useState("");
   const [unit,        setUnit]        = useState("");
@@ -26,6 +26,8 @@ window.APP.GroceryScreen = function({ groceryList, setGroceryList, staples, setS
   const [storeChoice,  setStoreChoice]  = useState("");   // a name from the list, "Other", or ""
   const storeNames = (FLYER_LINKS || []).map(f => f.name);
   const [receiptDate,  setReceiptDate]  = useState(new Date().toISOString().split("T")[0]);
+  const [hsaReview,    setHsaReview]    = useState([]); // HSA/FSA-eligible lines under review (only when settings.flagHsa)
+  const [receiptTotal, setReceiptTotal] = useState(0);  // receipt's final total — lets the Budget app match the card charge
   const fileInputRef = React.useRef(null);
 
   const handleReceiptFile = async e => {
@@ -38,8 +40,13 @@ window.APP.GroceryScreen = function({ groceryList, setGroceryList, staples, setS
     try {
       const { resizeImageToBase64, scanReceipt } = window.APP.utils;
       const images = await Promise.all(files.map(f => resizeImageToBase64(f)));
-      const scan   = await scanReceipt(images);
-      addCost("receiptScan");
+      const flagHsa = !!settings.flagHsa;
+      const scan   = await scanReceipt(images, { flagHsa });
+      addCost(flagHsa ? "receiptScanHsa" : "receiptScan");
+      setHsaReview((scan.hsaItems || []).map(it => ({
+        id: window.APP.utils.uid(), name: String(it.name || "").trim(), price: +it.price || 0, reason: String(it.reason || "").trim(),
+      })));
+      setReceiptTotal(scan.total || 0);
       // Pre-link items you've linked on an earlier receipt (skipping any whose ingredient was since deleted)
       const { receiptKey } = window.APP.utils;
       setReceiptItems((scan.items || []).map(it => {
@@ -76,10 +83,31 @@ window.APP.GroceryScreen = function({ groceryList, setGroceryList, staples, setS
   const [receiptToPantry, setReceiptToPantry] = useState(true); // also stock the pantry with linked receipt items
   const [receiptListMatches, setReceiptListMatches] = useState(null); // grocery list items that were on the receipt, pending "remove?" answer
 
+  const updHsaItem    = (id, patch) => setHsaReview(items => items.map(it => it.id === id ? { ...it, ...patch } : it));
+  const removeHsaItem = id => setHsaReview(items => items.filter(it => it.id !== id));
+  const closeReceipt  = () => { setReceiptItems(null); setReceiptStore(""); setStoreChoice(""); setHsaReview([]); setReceiptTotal(0); };
+
   const confirmReceipt = () => {
     const linked = (receiptItems || []).filter(it => it.ingredientId);
     const ready  = linked.filter(it => it.amount && it.unit && it.price >= 0);
-    if (!ready.length) { showBanner("Link at least one item before saving.", "error"); return; }
+    const hsa    = hsaReview.filter(it => it.name.trim() && +it.price > 0);
+    if (!ready.length && !hsa.length) { showBanner("Link at least one item before saving.", "error"); return; }
+    const storeName = storeChoice === "Other" ? receiptStore.trim() : storeChoice;
+
+    // HSA/FSA items: one entry per line, grouped by receiptId so the Budget app can match the receipt's card charge
+    if (hsa.length && setHsaItems) {
+      const receiptId = window.APP.utils.uid(), createdAt = Date.now();
+      setHsaItems(list => [...(list || []), ...hsa.map(it => ({
+        id: window.APP.utils.uid(), receiptId, date: receiptDate, store: storeName,
+        name: it.name.trim(), price: Math.round(+it.price * 100) / 100, reason: it.reason || "",
+        receiptTotal: +receiptTotal || null, createdAt,
+      }))]);
+    }
+    if (!ready.length) {
+      showBanner(`✓ Saved ${hsa.length} HSA item${hsa.length === 1 ? "" : "s"}`, "success");
+      closeReceipt();
+      return;
+    }
 
     // Remember each receipt name → ingredient link for next time (re-linking a name replaces the old match)
     const { receiptKey } = window.APP.utils;
@@ -96,20 +124,22 @@ window.APP.GroceryScreen = function({ groceryList, setGroceryList, staples, setS
       return out;
     });
 
-    onSavePriceHistory(ready, storeChoice === "Other" ? receiptStore.trim() : storeChoice, receiptDate);
+    onSavePriceHistory(ready, storeName, receiptDate);
 
     if (receiptToPantry && onCompleteList) {
       onCompleteList(linked.map(it => ({
         name: it.name, ingredientId: it.ingredientId, section: categorize(it.name),
         amount: it.amount !== "" && it.amount != null ? +it.amount : "", unit: it.unit || "",
       })));
-      showBanner(`✓ Saved prices and added ${linked.length} item${linked.length === 1 ? "" : "s"} to pantry`, "success");
+      showBanner(`✓ Saved prices and added ${linked.length} item${linked.length === 1 ? "" : "s"} to pantry${hsa.length ? ` · ${hsa.length} HSA item${hsa.length === 1 ? "" : "s"} saved` : ""}`, "success");
+    } else if (hsa.length) {
+      showBanner(`✓ Saved prices · ${hsa.length} HSA item${hsa.length === 1 ? "" : "s"} saved`, "success");
     }
 
     // Only ask about the grocery list if something on it was actually on the receipt
     const matches = groceryList.filter(gi => linked.some(it => sameIngredient(gi, it)));
     setReceiptListMatches(matches.length ? matches : null);
-    setReceiptItems(null); setReceiptStore(""); setStoreChoice("");
+    closeReceipt();
   };
 
   const removeReceiptMatchesFromList = () => {
@@ -316,6 +346,18 @@ window.APP.GroceryScreen = function({ groceryList, setGroceryList, staples, setS
           ),
         )
       ),
+      // HSA/FSA-eligible lines — saved separately, never linked to ingredients or priced
+      hsaReview.length > 0 && h("div", { style: { marginTop: 14, padding: 10, background: "#EEF6F1", borderRadius: 8 } },
+        h("div", { className: "font-bold", style: { fontSize: 13, marginBottom: 2 } }, `🩺 Possibly HSA/FSA eligible (${hsaReview.length})`),
+        h("div", { className: "text-xs muted", style: { marginBottom: 6 } }, "Remove anything that isn't. These are saved for the Budget app, not as grocery prices."),
+        hsaReview.map(it => h("div", { key: it.id, className: "flex gap-6", style: { alignItems: "center", padding: "4px 0" } },
+          h("div", { style: { flex: 1, minWidth: 0 } },
+            h("input", { className: "form-input-sm", style: { width: "100%" }, value: it.name, onChange: e => updHsaItem(it.id, { name: e.target.value }) }),
+            it.reason && h("div", { className: "text-xs muted", style: { marginTop: 2 } }, it.reason)),
+          h("input", { className: "form-input-sm", style: { width: 70, flexShrink: 0 }, type: "number", step: "0.01", value: it.price, onChange: e => updHsaItem(it.id, { price: e.target.value }), placeholder: "$" }),
+          h("button", { onClick: () => removeHsaItem(it.id), "aria-label": "Not HSA eligible", style: { background: "none", border: "none", cursor: "pointer", color: "#C0392B", fontSize: 16, flexShrink: 0 } }, "×"),
+        )),
+      ),
       h("label", { className: "flex-center gap-8 text-sm", style: { marginTop: 12, cursor: "pointer" } },
         h("input", {
           type: "checkbox", checked: receiptToPantry, onChange: e => setReceiptToPantry(e.target.checked),
@@ -325,7 +367,7 @@ window.APP.GroceryScreen = function({ groceryList, setGroceryList, staples, setS
       ),
       h("div", { className: "flex gap-8", style: { marginTop: 12 } },
         h(Btn, { label: receiptToPantry ? "Save & Add to Pantry" : "Save Prices", variant: "accent", onClick: confirmReceipt, style: { flex: 1 } }),
-        h(Btn, { label: "Cancel", variant: "ghost", onClick: () => setReceiptItems(null) }),
+        h(Btn, { label: "Cancel", variant: "ghost", onClick: closeReceipt }),
       ),
     ),
 
